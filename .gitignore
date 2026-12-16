@@ -1,0 +1,21 @@
+﻿__pycache__/
+*.pyc
+*.pyo
+
+# 运行时数据（本机配置、任务记录、下载缓存）
+data/
+_data_backup/
+
+# 打包产物与本地下载的二进制
+build/
+dist/
+*.spec
+cuda/
+ffmpeg/
+models/
+
+# 日志与临时文件
+crash.log
+*.log
+_home.png
+_shot.ps1

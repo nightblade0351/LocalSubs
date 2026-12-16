@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a95ff"/>
+      <stop offset="1" stop-color="#1350d6"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2c78ff"/>
+      <stop offset="1" stop-color="#1450d8"/>
+    </linearGradient>
+    <filter id="sh" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="9" stdDeviation="13" flood-color="#0b2f86" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="236" rx="112" fill="#ffffff" opacity="0.08"/>
+  <g filter="url(#sh)">
+    <rect x="110" y="104" width="292" height="304" rx="32" fill="#ffffff"/>
+  </g>
+  <rect x="142" y="136" width="98" height="98" rx="24" fill="url(#chip)"/>
+  <path d="M178 162 L178 208 L216 185 Z" fill="#ffffff"/>
+  <rect x="272" y="136" width="98" height="98" rx="24" fill="url(#chip)"/>
+  <path d="M320 160 v36 a13.5 13.5 0 1 1 -10.2 -13.1 v-19 l-21.6 5.7 v36 a13.5 13.5 0 1 1 -10.2 -13.1 V155 Z" fill="#ffffff"/>
+  <rect x="142" y="266" width="228" height="18" rx="9" fill="#c9d8f2"/>
+  <rect x="142" y="304" width="228" height="18" rx="9" fill="#c9d8f2"/>
+  <rect x="142" y="342" width="142" height="18" rx="9" fill="#c9d8f2"/>
+</svg>
