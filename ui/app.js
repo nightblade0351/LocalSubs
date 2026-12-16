@@ -965,7 +965,7 @@ async function loadTaskList() {
   for (const t of list) {
     const tr = document.createElement("tr");
     const canExport = t.status === "complete" && (t.count || 0) > 0;
-    const canTranslate = (t.count || 0) > 0;
+    const canTranslate = t.status === "complete" && (t.count || 0) > 0;
     const running = t.status === "waiting" || t.status === "processing"
       || t.trStatus === "running";
     tr.innerHTML = `
