@@ -3696,15 +3696,16 @@ def _wndproc_setup(hwnd):
     WS_THICKFRAME = 0x00040000
     WS_MAXIMIZEBOX = 0x00010000
     WS_MINIMIZEBOX = 0x00020000
+    WS_CAPTION = 0x00C00000
+    WS_POPUP = 0x80000000
     GWLP_WNDPROC = -4
 
     style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-    # 只要 WS_THICKFRAME：边框命中测试（缩放）由系统提供，
-    # 非客户区再用 WM_NCCALCSIZE 裁掉，外观就是无边框的。
-    # 不用 WS_CAPTION —— 带上它系统会在最大化时给窗口外加一圈边框，
-    # 而我们的非客户区是 0，那一圈会盖住任务栏。
-    user32.SetWindowLongW(hwnd, GWL_STYLE,
-                          style | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX)
+    # WS_THICKFRAME：让系统提供边框缩放/贴边等行为；
+    # WS_CAPTION：带上它 DWM 才会给最小化/还原/关闭做和普通窗口一样的动画。
+    # 非客户区由 WM_NCCALCSIZE 全部裁掉（返回 0），所以外观仍然是无边框的。
+    style = (style | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_CAPTION) & ~WS_POPUP
+    user32.SetWindowLongW(hwnd, GWL_STYLE, style)
     # 样式变了要重新算一次框架
     user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
                         0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0400)  # NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED|NOACTIVATE
@@ -3751,6 +3752,18 @@ def _wndproc_setup(hwnd):
     def proc(h, msg, wp, lp):
         try:
             if msg == WM_NCCALCSIZE:
+                if wp and user32.IsZoomed(h):
+                    # 最大化时系统会把窗口矩形向外扩一圈边框；客户区要收回工作区大小，
+                    # 不然内容会多出一圈盖住任务栏
+                    params = ctypes.cast(lp, ctypes.POINTER(NCCALCSIZE_PARAMS)).contents
+                    mon = user32.MonitorFromWindow(h, 2)   # NEAREST
+                    mi = MONITORINFO()
+                    mi.cbSize = ctypes.sizeof(MONITORINFO)
+                    if user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                        params.rgrc[0].left = mi.rcWork.left
+                        params.rgrc[0].top = mi.rcWork.top
+                        params.rgrc[0].right = mi.rcWork.right
+                        params.rgrc[0].bottom = mi.rcWork.bottom
                 return 0                       # 不留非客户区（等于无边框）
             if msg == WM_APP_DRAG:
                 # 必须在这个（UI）线程里发起，系统才会认为鼠标确实按着，
