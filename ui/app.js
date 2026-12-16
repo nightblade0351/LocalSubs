@@ -938,6 +938,9 @@ function trBadge(t) {
   if (t.trStatus === "running") {
     return '<span class="pill run ml6">译 ' + Math.round(t.trProgress || 0) + "%</span>";
   }
+  if (t.trStatus === "idle" && /^(已停止|已取消)$/.test((t.trMessage || "").trim())) {
+    return '<span class="pill stop ml6" title="' + escapeHtml(t.trMessage || "") + '">已停止</span>';
+  }
   if (n > 0) {
     return '<span class="pill ok ml6" title="' + escapeHtml(t.trMessage || "") + '">已译 '
       + n + " 条</span>";
