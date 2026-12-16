@@ -19,3 +19,6 @@ crash.log
 *.log
 _home.png
 _shot.ps1
+
+# 本地发布打包输出
+_relz/
