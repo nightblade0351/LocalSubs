@@ -2100,9 +2100,18 @@ let trConnected = false;
 function updateTrStartBtn() {
   const btn = $("#btnTrStart");
   if (!btn) return;
-  btn.disabled = !trConnected || !!state.trBusy || !!state.trRunning;
-  const stop = $("#btnTrStop");
-  if (stop) stop.classList.toggle("hidden", !state.trRunning);
+  if (state.trRunning) {
+    // 翻译进行中：同一个按钮变成红色「停止翻译」
+    btn.disabled = false;
+    btn.textContent = "停止翻译";
+    btn.classList.remove("primary");
+    btn.classList.add("danger");
+  } else {
+    btn.textContent = "开始翻译";
+    btn.classList.remove("danger");
+    btn.classList.add("primary");
+    btn.disabled = !trConnected || !!state.trBusy;
+  }
 }
 
 async function openTranslate(taskId, opts) {
@@ -2310,6 +2319,25 @@ $("#toastUndo").addEventListener("click", () => {
 $("#btnTrReload").addEventListener("click", () => { loadTrModelList(true); });
 
 $("#btnTrStart").addEventListener("click", async () => {
+  if (state.trRunning && state.trTaskId) {
+    // 正在翻译：这个按钮此刻是「停止翻译」
+    const id = state.trTaskId;
+    const stopBtn = $("#btnTrStart");
+    stopBtn.disabled = true;
+    try {
+      await api("/api/tasks/" + id + "/translate/cancel", { method: "POST", body: "{}" });
+      stopTrPoll();
+      state.trRunning = false;
+      state.trBusy = false;
+      $("#trStatus").textContent = "已停止";
+      loadTaskList().catch(() => {});
+    } catch (e) {
+      appAlert("停止失败：" + e.message, "停止失败");
+    } finally {
+      updateTrStartBtn();
+    }
+    return;
+  }
   const model = $("#selTrModel").value;
   const target = $("#selTrLang").value;
   if (!trConnected) return;                 // 没连上模型服务时不让点
@@ -2362,26 +2390,6 @@ $("#btnTrStart").addEventListener("click", async () => {
 $("#btnTrCancel").addEventListener("click", () => {
   stopTrPoll();
   $("#trMask").classList.add("hidden");
-});
-
-$("#btnTrStop").addEventListener("click", async () => {
-  const id = state.trTaskId;
-  if (!id) return;
-  const btn = $("#btnTrStop");
-  btn.disabled = true;
-  try {
-    await api("/api/tasks/" + id + "/translate/cancel", { method: "POST", body: "{}" });
-    stopTrPoll();
-    state.trRunning = false;
-    state.trBusy = false;
-    updateTrStartBtn();
-    $("#trStatus").textContent = "已停止";
-    loadTaskList().catch(() => {});
-  } catch (e) {
-    appAlert("停止失败：" + e.message, "停止失败");
-  } finally {
-    btn.disabled = false;
-  }
 });
 
 $("#btnCloseTr").addEventListener("click", () => {
