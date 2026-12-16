@@ -1780,7 +1780,33 @@ def run_task(task):
             dlog("语种检测失败，退回", lang)
 
         dlog("transcribe start use_vad=%s lang=%s" % (use_vad, lang))
-        def _transcribe(vad_on):
+
+        def _consume(seg_iter):
+            """边出结果边更新进度，长音频才能看到数字一点点涨。"""
+            n = 0
+            for seg in seg_iter:
+                if task.cancelled:
+                    return -1
+                text = (seg.text or "").strip()
+                if not text:
+                    continue
+                if len(subs) == 0:
+                    dlog("first segment", round(seg.end, 2), text[:40])
+                n += 1
+                subs.append({
+                    "index": len(subs) + 1,
+                    "start": round(pos + seg.start, 2),
+                    "end": round(min(pos + seg.end, duration), 2),
+                    "text": text,
+                    "transText": "",
+                })
+                task.subs = subs
+                task.progress = min(99.0, (pos + seg.end) / duration * 100)
+                if n % 10 == 0:
+                    task.save()
+            return n
+
+        def _start_transcribe(vad_on):
             segs, inf = model.transcribe(
                 samples,
                 language=lang,
@@ -1790,39 +1816,25 @@ def run_task(task):
                 initial_prompt=task.prompt or None,
                 condition_on_previous_text=False,
             )
-            return list(segs), inf        # 立刻展开，借机判断有没有内容
+            return segs, inf
 
-        seg_list, info = _transcribe(use_vad)
-        dlog("transcribe done segs=%d" % len(seg_list))
-        if not seg_list and use_vad:
+        seg_iter, info = _start_transcribe(use_vad)
+        n_segs = _consume(seg_iter)
+        if n_segs < 0:
+            return
+        dlog("transcribe done segs=%d" % n_segs)
+        if n_segs == 0 and use_vad:
             # VAD 把整段都当"非人声"过滤掉了（演唱/纯音乐常见），退回不过滤重来
             dlog("VAD 过滤后没有任何内容，改用不过滤重试")
             task.message = "排除歌词检测把内容全过滤了，正在不过滤重试…"
             task.save()
-            seg_list, info = _transcribe(False)
-            dlog("重试结果 segs=%d" % len(seg_list))
+            seg_iter, info = _start_transcribe(False)
+            n_segs = _consume(seg_iter)
+            if n_segs < 0:
+                return
+            dlog("重试结果 segs=%d" % n_segs)
         if lang is None:
             lang = info.language
-
-        for seg in seg_list:
-            if len(subs) == 0:
-                dlog("first segment", round(seg.end, 2), (seg.text or "")[:40])
-            if task.cancelled:
-                return
-            text = (seg.text or "").strip()
-            if not text:
-                continue
-            subs.append({
-                "index": len(subs) + 1,
-                "start": round(pos + seg.start, 2),
-                "end": round(min(pos + seg.end, duration), 2),
-                "text": text,
-                "transText": "",
-            })
-            task.subs = subs
-            task.progress = min(99.0, (pos + seg.end) / duration * 100)
-            if len(subs) % 25 == 0:
-                task.save()
 
         pos += length
         task.progress = min(99.0, pos / duration * 100)
