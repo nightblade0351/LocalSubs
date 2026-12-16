@@ -1,5 +1,7 @@
 # LocalSubs 本地字幕
 
+> 声明：本项目代码由 AI 生成（AI-generated code）。
+
 纯本地字幕生成工具：**不登录、不联网、不需要账号**，直接调用你本机的 faster-whisper 模型。
 
 ## 下载
