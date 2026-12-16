@@ -373,6 +373,7 @@ class Task:
         self.tr_target = ""
         self.tr_model = ""
         self.tr_cancelled = False
+        self.tr_run_id = 0       # 每次开始翻译自增，用来区分"上一次被取消的翻译"
 
     def to_dict(self):
         return {
@@ -1669,23 +1670,30 @@ def translate_worker():
         task = TASKS.get(tid)
         if not task:
             continue
+        rid = getattr(task, "tr_run_id", 0)
+
+        def _stale():
+            return rid != getattr(task, "tr_run_id", 0)
+
         try:
-            task.tr_cancelled = False
+            if task.tr_status != "running" or task.tr_cancelled:
+                continue                      # 排队期间被取消了
             try:
                 batch = int(CFG.get("translateBatch") or 12)
             except Exception:
                 batch = 12
             batch = max(1, min(batch, 50))
-            translate_subs(task, task.tr_model, task.tr_target, batch)
+            translate_subs(task, task.tr_model, task.tr_target, batch, rid)
         except Exception as e:
-            if not task.tr_cancelled:
+            if not task.tr_cancelled and not _stale():
                 task.tr_status = "fail"
                 task.tr_message = str(e)[-300:]
                 traceback.print_exc()
                 notify("翻译失败", "%s：%s" % (task.name, task.tr_message[:100]))
         finally:
-            task.save()
-        if task.tr_status == "complete" and not task.tr_cancelled:
+            if not _stale():
+                task.save()
+        if (not _stale()) and task.tr_status == "complete" and not task.tr_cancelled:
             notify("翻译完成", "%s：%s" % (task.name, task.tr_message[:80]))
 
 
@@ -2334,6 +2342,25 @@ def ollama_base():
     return (CFG.get("ollamaBase") or "http://127.0.0.1:11434").rstrip("/")
 
 
+def _ollama_unload(model):
+    """让 Ollama 立刻把该模型从内存/显存卸掉（取消翻译后尽快释放内存）。"""
+    if not model:
+        return
+    try:
+        payload = json.dumps({"model": model, "keep_alive": 0}).encode("utf-8")
+        req = urllib.request.Request(
+            ollama_base() + "/api/generate", data=payload, method="POST",
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            r.read()
+    except Exception:
+        pass
+
+
+def _ollama_unload_later(model):
+    threading.Thread(target=_ollama_unload, args=(model,), daemon=True).start()
+
+
 _CAPS_CACHE = {"time": 0.0, "data": {}}
 
 
@@ -2426,16 +2453,19 @@ def ollama_models(timeout=8):
             "count": len(models), "ts": time.time()}
 
 
-def ollama_chat(model, messages, timeout=600, temperature=0.2, num_predict=2048):
+def ollama_chat(model, messages, timeout=600, temperature=0.2, num_predict=2048,
+                cancel_check=None):
     """调用本机 Ollama，返回 (正文, 思考内容)。
 
     思考型模型（qwen3 等）把推理写在 thinking 里，正文末尾才是答案，
     所以两段都返回，让调用方两处都试着解析。
+    这里用流式接收：每来一小段就检查 cancel_check()，一旦取消马上断开连接，
+    Ollama 检测到客户端断开也会停止生成，不会继续占着内存空转。
     """
     payload = {
         "model": model,
         "messages": messages,
-        "stream": False,
+        "stream": True,
         "options": {"temperature": temperature, "num_ctx": 8192,
                     "num_predict": num_predict},
     }
@@ -2445,9 +2475,33 @@ def ollama_chat(model, messages, timeout=600, temperature=0.2, num_predict=2048)
         method="POST",
         headers={"Content-Type": "application/json"},
     )
+    content, thinking = [], []
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
+            while True:
+                if cancel_check and cancel_check():
+                    raise RuntimeError("已取消")
+                raw = r.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                msg = obj.get("message") or {}
+                c = msg.get("content")
+                th = msg.get("thinking")
+                if c:
+                    content.append(c)
+                if th:
+                    thinking.append(th)
+                if obj.get("done"):
+                    break
+    except RuntimeError:
+        raise
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -2457,8 +2511,7 @@ def ollama_chat(model, messages, timeout=600, temperature=0.2, num_predict=2048)
         raise RuntimeError("Ollama 返回 %s：%s" % (e.code, body[-300:]))
     except urllib.error.URLError as e:
         raise RuntimeError("连不上 Ollama（%s）：%s" % (ollama_base(), e))
-    msg = data.get("message") or {}
-    return ((msg.get("content") or "").strip(), (msg.get("thinking") or "").strip())
+    return ("".join(content).strip(), "".join(thinking).strip())
 
 
 def _strip_fences(text):
@@ -2517,12 +2570,15 @@ def parse_translation(text, wanted_ids):
     return result
 
 
-def translate_subs(task, model, target, batch_size):
+def translate_subs(task, model, target, batch_size, run_id=0):
     """按批把字幕翻译成 target 语言，结果写入 subs[].transText。"""
     lang_name = LANG_NAMES.get(target, target)
     # 锁定的条目（原文或译文任一边锁了都算）根本不发给 AI，也不写回
     def _locked(s):
         return bool(s.get("lockedTr") or s.get("lockedSrc"))
+
+    def _cancelled():
+        return bool(task.tr_cancelled) or (run_id and getattr(task, "tr_run_id", 0) != run_id)
 
     items = [s for s in task.subs
              if (s.get("text") or "").strip() and not _locked(s)]
@@ -2546,7 +2602,7 @@ def translate_subs(task, model, target, batch_size):
     task.save()
 
     for start in range(0, total, batch_size):
-        if task.tr_cancelled:
+        if _cancelled():
             raise RuntimeError("已取消")
         chunk = items[start:start + batch_size]
         payload = [{"i": s["index"], "t": s["text"]} for s in chunk]
@@ -2564,11 +2620,13 @@ def translate_subs(task, model, target, batch_size):
         last_err = ""
         wanted = [s["index"] for s in chunk]
         for attempt in (1, 2, 3):
+            if _cancelled():
+                raise RuntimeError("已取消")
             try:
                 content, thinking = ollama_chat(model, [
                     {"role": "system", "content": TR_SYSTEM},
                     {"role": "user", "content": user},
-                ])
+                ], cancel_check=_cancelled)
                 # 先看正文；正文解析不出来（思考型模型常把答案放最后）再看 thinking
                 got = parse_translation(content, wanted)
                 if len(got) < max(1, int(len(chunk) * 0.6)) and thinking:
@@ -2579,9 +2637,13 @@ def translate_subs(task, model, target, batch_size):
                     break
                 last_err = "返回条目不足（%d/%d）" % (len(got), len(chunk))
             except Exception as e:
+                if _cancelled():
+                    raise RuntimeError("已取消")
                 last_err = str(e)[-200:]
             time.sleep(0.5)
 
+        if _cancelled():
+            raise RuntimeError("已取消")
         for s in chunk:
             txt = got.get(s["index"])
             if txt and not _locked(s):
@@ -2599,6 +2661,8 @@ def translate_subs(task, model, target, batch_size):
         if failed and done < total:
             print("[translate] %s" % last_err, flush=True)
 
+    if _cancelled():
+        raise RuntimeError("已取消")
     task.subs = task.subs
     task.tr_progress = 100
     task.tr_status = "complete"
@@ -3040,13 +3104,15 @@ class Handler(BaseHTTPRequestHandler):
             t = TASKS.get(m.group(1))
             if not t:
                 return self._send(404, {"error": "任务不存在"})
-            t.cancelled = True
+            if t.status in ("waiting", "processing"):
+                t.cancelled = True
+                t.status = "stopped"
+                t.message = "已停止"
             if t.tr_status == "running":
                 t.tr_cancelled = True
                 t.tr_status = "idle"
                 t.tr_message = "已停止"
-            t.status = "stopped"
-            t.message = "已停止"
+                _ollama_unload_later(t.tr_model)
             t.save(force=True)
             return self._send(200, {"ok": True})
 
@@ -3070,6 +3136,7 @@ class Handler(BaseHTTPRequestHandler):
             t.tr_progress = 0.0
             t.tr_message = ""
             t.tr_cancelled = False
+            t.tr_run_id = int(getattr(t, "tr_run_id", 0)) + 1
             t.save()
             WORK_QUEUE.put(t.id)
             return self._send(200, {"ok": True})
@@ -3100,6 +3167,7 @@ class Handler(BaseHTTPRequestHandler):
             t.tr_target = target
             t.tr_model = model
             t.tr_cancelled = False
+            t.tr_run_id = int(getattr(t, "tr_run_id", 0)) + 1
             t.save()
             TR_QUEUE.put(t.id)
             return self._send(200, {"ok": True, "model": model, "target": target})
@@ -3110,9 +3178,11 @@ class Handler(BaseHTTPRequestHandler):
             if not t:
                 return self._send(404, {"error": "任务不存在"})
             t.tr_cancelled = True
-            t.tr_status = "idle"
+            if t.tr_status == "running":
+                t.tr_status = "idle"
             t.tr_message = "已取消"
-            t.save()
+            t.save(force=True)
+            _ollama_unload_later(t.tr_model)
             return self._send(200, {"ok": True})
 
         return self._send(404, {"error": "not found"})

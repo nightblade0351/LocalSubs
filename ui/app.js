@@ -2098,6 +2098,8 @@ function updateTrStartBtn() {
   const btn = $("#btnTrStart");
   if (!btn) return;
   btn.disabled = !trConnected || !!state.trBusy || !!state.trRunning;
+  const stop = $("#btnTrStop");
+  if (stop) stop.classList.toggle("hidden", !state.trRunning);
 }
 
 async function openTranslate(taskId, opts) {
@@ -2357,6 +2359,26 @@ $("#btnTrStart").addEventListener("click", async () => {
 $("#btnTrCancel").addEventListener("click", () => {
   stopTrPoll();
   $("#trMask").classList.add("hidden");
+});
+
+$("#btnTrStop").addEventListener("click", async () => {
+  const id = state.trTaskId;
+  if (!id) return;
+  const btn = $("#btnTrStop");
+  btn.disabled = true;
+  try {
+    await api("/api/tasks/" + id + "/translate/cancel", { method: "POST", body: "{}" });
+    stopTrPoll();
+    state.trRunning = false;
+    state.trBusy = false;
+    updateTrStartBtn();
+    $("#trStatus").textContent = "已停止";
+    loadTaskList().catch(() => {});
+  } catch (e) {
+    appAlert("停止失败：" + e.message, "停止失败");
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("#btnCloseTr").addEventListener("click", () => {
