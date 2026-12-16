@@ -977,7 +977,7 @@ async function loadTaskList() {
         <button class="btn ghost btn-sm btn-open">打开</button>
         ${running ? '<button class="btn danger btn-sm btn-stop">停止</button>' : ""}
         ${(t.status === "fail" || t.status === "stopped") ? '<button class="btn primary btn-sm btn-retry">重新生成</button>' : ""}
-        ${canTranslate ? '<button class="btn ghost btn-sm btn-tr">翻译</button>' : ""}
+        ${(canTranslate && t.trStatus !== "running") ? '<button class="btn ghost btn-sm btn-tr">翻译</button>' : ""}
         ${canExport ? '<button class="btn primary btn-sm btn-export">导出</button>' : ""}
         <button class="btn danger btn-sm btn-del">删除</button>
       </td>`;
@@ -2123,6 +2123,13 @@ async function openTranslate(taskId, opts) {
   $("#trTaskName").textContent = state.trFile
     ? ("文件：" + state.trFile)
     : ((state.task && state.task.id === taskId) ? state.task.name : "");
+  if (state.trTaskId && !$("#trTaskName").textContent) {
+    api("/api/tasks/" + state.trTaskId).then((t) => {
+      if (state.trTaskId === taskId && t && t.name) {
+        $("#trTaskName").textContent = t.name;
+      }
+    }).catch(() => {});
+  }
   $("#trStatus").textContent = "";
   $("#trBar").style.width = "0%";
   $("#trBarWrap").classList.add("hidden");
@@ -2322,6 +2329,11 @@ $("#btnTrStart").addEventListener("click", async () => {
   if (state.trRunning && state.trTaskId) {
     // 正在翻译：这个按钮此刻是「停止翻译」
     const id = state.trTaskId;
+    const name = ($("#trTaskName").textContent || "").replace(/^文件：/, "");
+    const ok = await confirmDialog(
+      "确定停止「" + name + "」的处理？已经处理出来的部分会保留。",
+      { title: "停止任务", okText: "停止" });
+    if (!ok) return;                 // 取消：回到翻译弹窗
     const stopBtn = $("#btnTrStart");
     stopBtn.disabled = true;
     try {
@@ -2331,6 +2343,7 @@ $("#btnTrStart").addEventListener("click", async () => {
       state.trBusy = false;
       $("#trStatus").textContent = "已停止";
       loadTaskList().catch(() => {});
+      $("#trMask").classList.add("hidden");     // 停止后关闭翻译弹窗
     } catch (e) {
       appAlert("停止失败：" + e.message, "停止失败");
     } finally {
@@ -2379,6 +2392,7 @@ $("#btnTrStart").addEventListener("click", async () => {
       await loadTaskList();
     } else {
       pollTranslate(false);
+      loadTaskList().catch(() => {});     // 字幕列表立刻显示"译 xx%"和停止按钮
     }
   } catch (e) {
     $("#trStatus").textContent = "启动失败：" + e.message;
