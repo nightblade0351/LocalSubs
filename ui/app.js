@@ -2875,25 +2875,6 @@ function initDesktopWindow() {
 
   document.addEventListener("mouseup", () => { dragPending = null; });
 
-  // 记住窗口位置/大小，下次打开还原到原位
-  let lastGeom = "";
-  const reportGeom = () => {
-    const g = [Math.round(screenX), Math.round(screenY),
-      Math.round(outerWidth), Math.round(outerHeight)].join(",");
-    if (g === lastGeom) return;
-    lastGeom = g;
-    api("/api/win", {
-      method: "POST",
-      body: JSON.stringify({
-        action: "geom",
-        x: Math.round(screenX), y: Math.round(screenY),
-        w: Math.round(outerWidth), h: Math.round(outerHeight),
-      }),
-    }).catch(() => {});
-  };
-  setInterval(reportGeom, 900);
-  window.addEventListener("resize", reportGeom);
-
   // 把标题栏（可拖动区域）位置同步给后端，供系统命中测试
   reportDragZones();
   setTimeout(reportDragZones, 300);

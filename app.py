@@ -1587,6 +1587,36 @@ def resolve_device():
 
 VAD_PARAMS = {"min_silence_duration_ms": 500, "speech_pad_ms": 200}
 
+
+_TAG_WORDS_EN = {
+    "music", "outro", "intro", "instrumental", "bgm", "silence", "applause", "laughter",
+    "singing", "cheering", "sigh", "cough", "inaudible", "sound", "sounds", "sfx",
+    "noise", "effects", "effect",
+}
+_TAG_WORDS_ZH = {
+    "音乐", "音乐声", "音乐尾声", "音乐结束", "背景音乐", "配乐", "伴奏", "纯音乐", "器乐",
+    "间奏", "尾奏", "前奏", "掌声", "笑声", "静音", "无声音", "无声音乐",
+}
+
+
+def is_non_speech_tag(text):
+    """Whisper 对纯音乐/静音段会写出"描述声音"的字幕（如 ♪ Music Outro ♪、[音乐]），
+    这类不是台词/歌词，过滤掉；带正常文字的歌词不受影响。"""
+    t = (text or "").strip()
+    if not t:
+        return True
+    core = re.sub(r"[♪♫♬♩()（）\[\]【】<>《》「」『』\"'“”‘’.,，。!！?？:：;；\-—_/\\|~～·]+", " ", t)
+    core = re.sub(r"\s+", " ", core).strip().lower()
+    if not core:
+        return True
+    if any("\u4e00" <= ch <= "\u9fff" for ch in core):
+        return core.replace(" ", "") in _TAG_WORDS_ZH
+    words = core.split()
+    if words and all(w in _TAG_WORDS_EN for w in words):
+        return True
+    return False
+
+
 # 超长字幕修复：超过这个秒数的字幕段会被单独重转
 LONG_SEG_REPAIR = 8.0
 LONG_SEG_MAX_SPAN = 180.0      # 跨度太离谱的（整段静音被吞）跳过，避免太慢
@@ -1789,6 +1819,9 @@ def run_task(task):
                     return -1
                 text = (seg.text or "").strip()
                 if not text:
+                    continue
+                if is_non_speech_tag(text):
+                    dlog("skip non-speech tag", text[:40])
                     continue
                 if len(subs) == 0:
                     dlog("first segment", round(seg.end, 2), text[:40])
@@ -2974,25 +3007,6 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/win":
             body = self._json_body()
             action = (body.get("action") or "").strip()
-            if action == "geom":
-                hwnd = _find_our_hwnd()
-                zoomed = False
-                if hwnd:
-                    try:
-                        import ctypes
-                        zoomed = bool(ctypes.windll.user32.IsZoomed(hwnd))
-                    except Exception:
-                        zoomed = False
-                if zoomed or DESKTOP.get("maxed"):
-                    # 最大化时上报的是满屏尺寸，不能覆盖"正常窗口"的位置
-                    return self._send(200, {"ok": True})
-                try:
-                    save_window_geometry(
-                        body.get("x"), body.get("y"), body.get("w"), body.get("h"),
-                        maximized=None)
-                except Exception:
-                    pass
-                return self._send(200, {"ok": True})
             if action == "set":
                 try:
                     ok = desktop_set_rect(body.get("x"), body.get("y"),
@@ -3751,6 +3765,11 @@ def _wndproc_setup(hwnd):
 
     def proc(h, msg, wp, lp):
         try:
+            if msg in (0x0010, WM_EXITSIZEMOVE) or (msg == 0x0112 and (wp & 0xfff0) in (0xf020, 0xf030)):
+                # WM_CLOSE 包括 Alt+F4 和任务栏关闭；系统缩放前也记住普通尺寸。
+                _remember_window(h)
+            if msg == 0x0005 and wp in (0, 2) and not DESKTOP.get("animating"):
+                DESKTOP["maxed"] = wp == 2
             if msg == WM_NCCALCSIZE:
                 if wp and user32.IsZoomed(h):
                     # 最大化时系统会把窗口矩形向外扩一圈边框；客户区要收回工作区大小，
@@ -4145,13 +4164,6 @@ def _restore_rect(hwnd):
         scale2 = _dpi_scale(hwnd) or 1.0
         w = max(w, int(round(MIN_WIN_W * scale2)))
         h = max(h, int(round(MIN_WIN_H * scale2)))
-        # 记下来的尺寸如果和"整块工作区"差不多（多半是最大化状态被存进来了），
-        # 还原出来会跟最大化一模一样，窗口四边贴屏、根本没法拖边框，
-        # 这里缩到 80%，保证一定能拖。
-        if w >= aw * 0.98:
-            w = int(aw * 0.8)
-        if h >= ah * 0.98:
-            h = int(ah * 0.8)
         w = max(int(round(MIN_WIN_W * scale2)), min(w, aw))
         h = max(int(round(MIN_WIN_H * scale2)), min(h, ah))
         x = max(ax, min(x, ax + aw - w))
@@ -4244,6 +4256,21 @@ def animate_maximize(hwnd, maximize=True):
     return True
 
 
+def _remember_window(hwnd):
+    if not hwnd or DESKTOP.get("animating"):
+        return
+    u = ctypes.windll.user32
+    if u.IsIconic(hwnd):
+        save_window_geometry(maximized=DESKTOP.get("maxed"))
+    elif u.IsZoomed(hwnd):
+        save_window_geometry(maximized=True)
+    else:
+        scale = _dpi_scale(hwnd)
+        x, y, w, h = (round(v / scale) for v in _win_rect(hwnd))
+        if w >= MIN_WIN_W and h >= MIN_WIN_H:
+            save_window_geometry(x, y, w, h, maximized=False)
+
+
 def save_window_geometry(x=None, y=None, w=None, h=None, maximized=None):
     """记住窗口位置/尺寸，下次启动还原。"""
     changed = False
@@ -4275,6 +4302,7 @@ def desktop_window_action(action, body=None):
     if w is None:
         return False
     if action == "min":
+        _remember_window(_find_our_hwnd())
         w.minimize()
     elif action == "max":
         hwnd = _find_our_hwnd()
@@ -4294,6 +4322,8 @@ def desktop_window_action(action, body=None):
                 _hooklog("max-skip", to, now_zoomed)
                 return now_zoomed
             _hooklog("max", to, want_max)
+            if want_max:
+                _remember_window(hwnd)
             DESKTOP["maxed"] = want_max
 
             def _run():
@@ -4322,8 +4352,7 @@ def desktop_window_action(action, body=None):
             return target
     elif action == "close":
         try:
-            save_window_geometry(w.x, w.y, w.width, w.height,
-                                 maximized=DESKTOP.get("maxed"))
+            _remember_window(_find_our_hwnd())
         except Exception:
             pass
         w.destroy()
@@ -4403,7 +4432,7 @@ def run_desktop():
     # 还原上次的窗口位置/尺寸
     w0 = int(CFG.get("winW") or 0)
     h0 = int(CFG.get("winH") or 0)
-    if w0 < 800 or h0 < 600:
+    if w0 < MIN_WIN_W or h0 < MIN_WIN_H:
         w0, h0 = 1240, 820
     geo = {"width": w0, "height": h0}
     need_center = False
@@ -4437,7 +4466,13 @@ def run_desktop():
         hwnd = _find_our_hwnd()
         if not hwnd:
             return
-        if DESKTOP["maxed"]:
+        # WinForms 切换成无边框后会扣掉原生边框和标题栏的尺寸。
+        # 在窗口样式生效后，先恢复普通窗口外框，再按需最大化。
+        restore_max = bool(CFG.get("winMax"))
+        if not need_center and not ctypes.windll.user32.IsZoomed(hwnd):
+            x, y, width, height = _restore_rect(hwnd)
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, x, y, width, height, 0x0014)
+        if restore_max:
             try:
                 ctypes.windll.user32.ShowWindow(hwnd, 3)   # SW_MAXIMIZE
             except Exception:
