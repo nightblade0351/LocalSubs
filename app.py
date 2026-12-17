@@ -2569,8 +2569,25 @@ def _strip_fences(text):
     return t.strip()
 
 
-def parse_translation(text, wanted_ids):
-    """把模型输出解析成 {序号: 译文}。优先按 JSON，失败再按行解析。"""
+def _looks_like_reasoning(s):
+    """识别模型思考过程里漏出来的"标题/步骤行"，这些不能当成译文。"""
+    t = (s or "").strip()
+    if not t:
+        return True
+    if "**" in t or "```" in t:
+        return True
+    if t.endswith(":") or t.endswith("："):
+        return True
+    low = t.lower()
+    for key in ("construct json", "final review", "against constraints",
+                "here is the json", "here's the json", "json array", "let me "):
+        if key in low:
+            return True
+    return False
+
+
+def parse_translation(text, wanted_ids, json_only=False):
+    """把模型输出解析成 {序号: 译文}。优先按 JSON，失败再按行解析（json_only=True 时只认 JSON）。"""
     wanted = set(wanted_ids)
     raw = _strip_fences(text)
     result = {}
@@ -2603,6 +2620,8 @@ def parse_translation(text, wanted_ids):
             if result:
                 return result
 
+    if json_only:
+        return result
     # 兜底：逐行 "1. 译文" / "1|译文" / "1：译文"
     for line in raw.splitlines():
         m = re.match(r"^\s*(\d{1,4})\s*[\.\)、:|：]\s*(.+?)\s*$", line)
@@ -2610,7 +2629,7 @@ def parse_translation(text, wanted_ids):
             continue
         idx = int(m.group(1))
         txt = m.group(2).strip().strip('"').strip()
-        if idx in wanted and txt:
+        if idx in wanted and txt and not _looks_like_reasoning(txt):
             result[idx] = txt
     return result
 
@@ -2675,7 +2694,8 @@ def translate_subs(task, model, target, batch_size, run_id=0):
                 # 先看正文；正文解析不出来（思考型模型常把答案放最后）再看 thinking
                 got = parse_translation(content, wanted)
                 if len(got) < max(1, int(len(chunk) * 0.6)) and thinking:
-                    got2 = parse_translation(thinking, wanted)
+                    # thinking 里只认完整 JSON 结果，不能逐行拿来当译文（会混进思考过程的标题行）
+                    got2 = parse_translation(thinking, wanted, json_only=True)
                     if len(got2) > len(got):
                         got = got2
                 if len(got) >= max(1, int(len(chunk) * 0.6)):
@@ -2691,11 +2711,13 @@ def translate_subs(task, model, target, batch_size, run_id=0):
             raise RuntimeError("已取消")
         for s in chunk:
             txt = got.get(s["index"])
-            if txt and not _locked(s):
+            if txt and not _locked(s) and not _looks_like_reasoning(txt):
                 s["transText"] = txt
             elif _locked(s):
                 pass
             else:
+                # 这一条没拿到可用译文：直接留空，宁可空也不要留旧内容/串行的内容
+                s["transText"] = ""
                 failed += 1
 
         done += len(chunk)
