@@ -3715,10 +3715,13 @@ def _setup_native_drop(window):
 
     WebView2 里 JS 的 File 对象只有文件名、拿不到完整路径，所以把 WebView2
     自带的 HTML5 外部拖放关掉，改由 WinForms 的 DragDrop 事件接收（能拿到路径）。
+    注意：这些属性必须在 UI 线程设置（form.Invoke），否则会抛
+    "can only be accessed from the UI thread"，设置不生效。
     """
     try:
         import clr  # noqa: F401  (pythonnet 已由 webview 加载)
         from System.Windows.Forms import DragDropEffects, DataFormats
+        from System import Func, Type
     except Exception:
         return False
     form = getattr(window, "native", None)
@@ -3727,17 +3730,19 @@ def _setup_native_drop(window):
     ctrl = getattr(form, "webview", None)
     if ctrl is None:
         return False
-    try:
-        ctrl.AllowExternalDrop = False
-        ctrl.AllowDrop = True
-    except Exception:
-        pass
 
     def on_enter(sender, e):
         try:
             if e.Data.GetDataPresent(DataFormats.FileDrop):
                 e.Effect = DragDropEffects.Copy
                 DESKTOP["file_drag_active"] = True
+        except Exception:
+            pass
+
+    def on_over(sender, e):
+        try:
+            if e.Data.GetDataPresent(DataFormats.FileDrop):
+                e.Effect = DragDropEffects.Copy
         except Exception:
             pass
 
@@ -3753,15 +3758,35 @@ def _setup_native_drop(window):
         except Exception:
             traceback.print_exc()
 
+    result = {"ok": False}
+
+    def apply():
+        try:
+            ctrl.AllowExternalDrop = False
+        except Exception:
+            write_log("[drop] AllowExternalDrop: " + traceback.format_exc()[-300:])
+        try:
+            ctrl.AllowDrop = True
+        except Exception:
+            write_log("[drop] AllowDrop: " + traceback.format_exc()[-300:])
+        try:
+            ctrl.DragEnter += on_enter
+            ctrl.DragOver += on_over
+            ctrl.DragLeave += on_leave
+            ctrl.DragDrop += on_drop
+            DESKTOP["drop_handlers"] = [on_enter, on_over, on_leave, on_drop]
+            write_log("[%s] native file drop ready ext=%s allow=%s" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"),
+                getattr(ctrl, "AllowExternalDrop", "?"), getattr(ctrl, "AllowDrop", "?")))
+            result["ok"] = True
+        except Exception:
+            write_log("[drop] subscribe: " + traceback.format_exc()[-300:])
+
     try:
-        ctrl.DragEnter += on_enter
-        ctrl.DragLeave += on_leave
-        ctrl.DragDrop += on_drop
-        DESKTOP["drop_handlers"] = [on_enter, on_leave, on_drop]  # 必须留住引用
-        write_log("[%s] native file drop ready" % time.strftime("%Y-%m-%d %H:%M:%S"))
-        return True
+        form.Invoke(Func[Type](apply))
+        return result["ok"]
     except Exception:
-        traceback.print_exc()
+        write_log("[drop] Invoke: " + traceback.format_exc()[-300:])
         return False
 
 

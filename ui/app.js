@@ -753,7 +753,10 @@ $("#btnPickMedia").addEventListener("click", async () => {
   }
 });
 
-// 拖动媒体文件到窗口任意位置：模糊页面并显示虚线框，松开后填入对应路径。
+// 文件拖放：状态和完整路径都来自 Windows 原生拖放事件（后端 WinForms 的
+// DragEnter/DragLeave/DragDrop -> /api/win dropped_files）。
+// 网页里的 HTML5 拖放事件拿不到完整路径，这里不再用它控制遮罩，
+// 避免两套事件同时改遮罩（会一闪一闪）。
 const dragOverlay = $("#dragFileOverlay");
 function isMediaDropActive() {
   const page = $("#page-home");
@@ -762,61 +765,11 @@ function isMediaDropActive() {
     && !!panel && !panel.classList.contains("hidden");
 }
 
-function clearFileDrag() {
-  state.dragDepth = 0;
-  document.body.classList.remove("drag-file-active");
-  if (dragOverlay) dragOverlay.classList.add("hidden");
-}
-window.addEventListener("dragenter", (e) => {
-  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
-  if (!isMediaDropActive()) return;
-  e.preventDefault();
-  state.dragDepth++;
-  document.body.classList.add("drag-file-active");
-  if (dragOverlay) dragOverlay.classList.remove("hidden");
-});
-window.addEventListener("dragover", (e) => {
-  if (isMediaDropActive() && e.dataTransfer
-      && Array.from(e.dataTransfer.types || []).includes("Files")) {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-  }
-});
-window.addEventListener("dragleave", (e) => {
-  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
-  state.dragDepth = Math.max(0, state.dragDepth - 1);
-  if (state.dragDepth === 0) clearFileDrag();
-});
-window.addEventListener("drop", (e) => {
-  if (!isMediaDropActive()) return;
-  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
-  e.preventDefault();
-  const file = e.dataTransfer.files[0];
-  // WebView2 的 File 对象一般只有文件名（没有完整路径），
-  // 只有拿到真正路径（含目录）时才用，否则交给原生的 WinForms 拖放事件处理。
-  const rawPath = file.path || file.localPath || "";
-  const path = String(rawPath).replace(/^file:\/\//i, "").replace(/^\/+/, "").replace(/\//g, "\\");
-  clearFileDrag();
-  if (!path || !/[\\/]/.test(path)) return;
-  const ext = path.split(".").pop().toLowerCase();
-  const media = /^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext);
-  if (media) {
-    $("#mediaPath").value = path;
-    setSeg("segVad", (state.config && state.config.vadMode) || "auto");
-    // 只有生成字幕卡片对应的面板允许拖放自动填入；非生成页面不处理。
-    if (!$("#panelMedia").classList.contains("hidden")) {
-      openPanel(true);
-    }
-  } else {
-    appAlert("这个界面只接受音频或视频文件。", "添加文件");
-  }
-});
-window.addEventListener("blur", clearFileDrag);
-
-// Windows 外壳拖入 WebView2 时文件路径不一定暴露给浏览器 File 对象，
-// 因此同时读取窗口过程的 WM_DROPFILES 原生路径列表。
 let nativeDropTimer = null;
+let dropBusy = false;
 async function pollNativeDroppedFiles() {
+  if (dropBusy) { nativeDropTimer = setTimeout(pollNativeDroppedFiles, 120); return; }
+  dropBusy = true;
   try {
     const r = await api("/api/win", {
       method: "POST", body: JSON.stringify({ action: "dropped_files" }),
@@ -837,7 +790,8 @@ async function pollNativeDroppedFiles() {
       }
     }
   } catch (e) { /* 当前不是桌面窗口时忽略 */ }
-  nativeDropTimer = setTimeout(pollNativeDroppedFiles, 200);
+  dropBusy = false;
+  nativeDropTimer = setTimeout(pollNativeDroppedFiles, 120);
 }
 if (new URLSearchParams(location.search).get("desktop") === "1") {
   setTimeout(pollNativeDroppedFiles, 700);
