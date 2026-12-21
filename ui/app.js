@@ -792,14 +792,12 @@ window.addEventListener("drop", (e) => {
   if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
   e.preventDefault();
   const file = e.dataTransfer.files[0];
-  // WebView2/Avalonia 有时不暴露 File.path，但会把完整路径放在 uri/list 字段里。
-  const rawPath = file.path || file.localPath || file.name || "";
+  // WebView2 的 File 对象一般只有文件名（没有完整路径），
+  // 只有拿到真正路径（含目录）时才用，否则交给原生的 WinForms 拖放事件处理。
+  const rawPath = file.path || file.localPath || "";
   const path = String(rawPath).replace(/^file:\/\//i, "").replace(/^\/+/, "").replace(/\//g, "\\");
   clearFileDrag();
-  if (!path) {
-    appAlert("无法读取拖入文件的本地路径，请用「选择文件」添加。", "添加文件");
-    return;
-  }
+  if (!path || !/[\\/]/.test(path)) return;
   const ext = path.split(".").pop().toLowerCase();
   const media = /^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext);
   if (media) {
@@ -823,6 +821,9 @@ async function pollNativeDroppedFiles() {
     const r = await api("/api/win", {
       method: "POST", body: JSON.stringify({ action: "dropped_files" }),
     });
+    const dragging = !!(r && r.dragging) && isMediaDropActive();
+    document.body.classList.toggle("drag-file-active", dragging);
+    if (dragOverlay) dragOverlay.classList.toggle("hidden", !dragging);
     const paths = (r && r.files) || [];
     if (paths.length && isMediaDropActive()) {
       const path = paths[0];
@@ -836,7 +837,7 @@ async function pollNativeDroppedFiles() {
       }
     }
   } catch (e) { /* 当前不是桌面窗口时忽略 */ }
-  nativeDropTimer = setTimeout(pollNativeDroppedFiles, 500);
+  nativeDropTimer = setTimeout(pollNativeDroppedFiles, 200);
 }
 if (new URLSearchParams(location.search).get("desktop") === "1") {
   setTimeout(pollNativeDroppedFiles, 700);

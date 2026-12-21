@@ -3066,7 +3066,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "dropped_files":
                 files = DESKTOP.get("dropped_files") or []
                 DESKTOP["dropped_files"] = []
-                return self._send(200, {"ok": True, "files": files})
+                return self._send(200, {"ok": True, "files": files,
+                                        "dragging": bool(DESKTOP.get("file_drag_active"))})
             if action == "hookinfo":
                 hwnd = _find_our_hwnd()
                 zoomed = False
@@ -3709,6 +3710,61 @@ def instance_same_base(port):
 DESKTOP = {"window": None, "maxed": False, "animating": False,
            "dropped_files": [], "file_drag_active": False, "drop_handlers": []}
 
+def _setup_native_drop(window):
+    """用 WinForms/WebView2 的拖放事件拿文件完整路径。
+
+    WebView2 里 JS 的 File 对象只有文件名、拿不到完整路径，所以把 WebView2
+    自带的 HTML5 外部拖放关掉，改由 WinForms 的 DragDrop 事件接收（能拿到路径）。
+    """
+    try:
+        import clr  # noqa: F401  (pythonnet 已由 webview 加载)
+        from System.Windows.Forms import DragDropEffects, DataFormats
+    except Exception:
+        return False
+    form = getattr(window, "native", None)
+    if form is None:
+        return False
+    ctrl = getattr(form, "webview", None)
+    if ctrl is None:
+        return False
+    try:
+        ctrl.AllowExternalDrop = False
+        ctrl.AllowDrop = True
+    except Exception:
+        pass
+
+    def on_enter(sender, e):
+        try:
+            if e.Data.GetDataPresent(DataFormats.FileDrop):
+                e.Effect = DragDropEffects.Copy
+                DESKTOP["file_drag_active"] = True
+        except Exception:
+            pass
+
+    def on_leave(sender, e):
+        DESKTOP["file_drag_active"] = False
+
+    def on_drop(sender, e):
+        try:
+            data = e.Data.GetData(DataFormats.FileDrop)
+            files = [str(x) for x in data] if data else []
+            DESKTOP["dropped_files"] = files
+            DESKTOP["file_drag_active"] = False
+        except Exception:
+            traceback.print_exc()
+
+    try:
+        ctrl.DragEnter += on_enter
+        ctrl.DragLeave += on_leave
+        ctrl.DragDrop += on_drop
+        DESKTOP["drop_handlers"] = [on_enter, on_leave, on_drop]  # 必须留住引用
+        write_log("[%s] native file drop ready" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        return True
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
 # 窗口允许的最小尺寸（CSS/逻辑像素）。再小内容就会挤成竖排文字：
 # 字幕列表那一行“打开/停止/翻译/导出/删除”加上文件名、状态、时间大约要 900 宽。
 MIN_WIN_W = 900
@@ -3812,11 +3868,6 @@ def _wndproc_setup(hwnd):
                 ctypes.windll.shell32.DragFinish(wp)
                 DESKTOP["dropped_files"] = files
                 DESKTOP["file_drag_active"] = False
-                for callback in tuple(DESKTOP.get("drop_handlers", [])):
-                    try:
-                        threading.Thread(target=callback, daemon=True).start()
-                    except Exception:
-                        pass
                 return 0
             if msg in (0x0010, WM_EXITSIZEMOVE) or (msg == 0x0112 and (wp & 0xfff0) in (0xf020, 0xf030)):
                 # WM_CLOSE 包括 Alt+F4 和任务栏关闭；系统缩放前也记住普通尺寸。
@@ -4514,6 +4565,10 @@ def run_desktop():
         import ctypes
         try:
             hook_window()
+        except Exception:
+            traceback.print_exc()
+        try:
+            _setup_native_drop(window)
         except Exception:
             traceback.print_exc()
         hwnd = _find_our_hwnd()
