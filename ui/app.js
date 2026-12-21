@@ -755,6 +755,13 @@ $("#btnPickMedia").addEventListener("click", async () => {
 
 // 拖动媒体文件到窗口任意位置：模糊页面并显示虚线框，松开后填入对应路径。
 const dragOverlay = $("#dragFileOverlay");
+function isMediaDropActive() {
+  const page = $("#page-home");
+  const panel = $("#panelMedia");
+  return !!page && !page.classList.contains("hidden")
+    && !!panel && !panel.classList.contains("hidden");
+}
+
 function clearFileDrag() {
   state.dragDepth = 0;
   document.body.classList.remove("drag-file-active");
@@ -762,14 +769,14 @@ function clearFileDrag() {
 }
 window.addEventListener("dragenter", (e) => {
   if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
-  if (!location.hash.startsWith("#/new")) return;
+  if (!isMediaDropActive()) return;
   e.preventDefault();
   state.dragDepth++;
   document.body.classList.add("drag-file-active");
   if (dragOverlay) dragOverlay.classList.remove("hidden");
 });
 window.addEventListener("dragover", (e) => {
-  if (location.hash.startsWith("#/new") && e.dataTransfer
+  if (isMediaDropActive() && e.dataTransfer
       && Array.from(e.dataTransfer.types || []).includes("Files")) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
@@ -781,7 +788,7 @@ window.addEventListener("dragleave", (e) => {
   if (state.dragDepth === 0) clearFileDrag();
 });
 window.addEventListener("drop", (e) => {
-  if (!location.hash.startsWith("#/new")) return;
+  if (!isMediaDropActive()) return;
   if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
   e.preventDefault();
   const file = e.dataTransfer.files[0];
@@ -812,16 +819,12 @@ window.addEventListener("blur", clearFileDrag);
 // 因此同时读取窗口过程的 WM_DROPFILES 原生路径列表。
 let nativeDropTimer = null;
 async function pollNativeDroppedFiles() {
-  if (!location.hash.startsWith("#/new")) {
-    nativeDropTimer = setTimeout(pollNativeDroppedFiles, 500);
-    return;
-  }
   try {
     const r = await api("/api/win", {
       method: "POST", body: JSON.stringify({ action: "dropped_files" }),
     });
     const paths = (r && r.files) || [];
-    if (paths.length) {
+    if (paths.length && isMediaDropActive()) {
       const path = paths[0];
       const ext = String(path).split(".").pop().toLowerCase();
       if (/^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext)) {

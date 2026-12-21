@@ -3706,7 +3706,8 @@ def instance_same_base(port):
         return False
 
 
-DESKTOP = {"window": None, "maxed": False, "animating": False, "dropped_files": []}
+DESKTOP = {"window": None, "maxed": False, "animating": False,
+           "dropped_files": [], "file_drag_active": False, "drop_handlers": []}
 
 # 窗口允许的最小尺寸（CSS/逻辑像素）。再小内容就会挤成竖排文字：
 # 字幕列表那一行“打开/停止/翻译/导出/删除”加上文件名、状态、时间大约要 900 宽。
@@ -3810,6 +3811,12 @@ def _wndproc_setup(hwnd):
                     files.append(buf.value)
                 ctypes.windll.shell32.DragFinish(wp)
                 DESKTOP["dropped_files"] = files
+                DESKTOP["file_drag_active"] = False
+                for callback in tuple(DESKTOP.get("drop_handlers", [])):
+                    try:
+                        threading.Thread(target=callback, daemon=True).start()
+                    except Exception:
+                        pass
                 return 0
             if msg in (0x0010, WM_EXITSIZEMOVE) or (msg == 0x0112 and (wp & 0xfff0) in (0xf020, 0xf030)):
                 # WM_CLOSE 包括 Alt+F4 和任务栏关闭；系统缩放前也记住普通尺寸。
