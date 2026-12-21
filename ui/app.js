@@ -40,6 +40,7 @@ const state = {
   undoStack: [],
   undoKey: "",
   undoTime: 0,
+  dragDepth: 0,
 };
 
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|ape)$/i;
@@ -741,8 +742,58 @@ $("#btnClosePanel").addEventListener("click", () => openPanel(false));
 
 $("#btnPickMedia").addEventListener("click", async () => {
   const res = await api("/api/pick", { method: "POST", body: JSON.stringify({ kind: "media" }) });
-  if (res && res.path) $("#mediaPath").value = res.path;
+  if (res && res.path) {
+    $("#mediaPath").value = res.path;
+    setSeg("segVad", (state.config && state.config.vadMode) || "auto");
+  }
 });
+
+// 拖动媒体文件到窗口任意位置：模糊页面并显示虚线框，松开后填入对应路径。
+const dragOverlay = $("#dragFileOverlay");
+function clearFileDrag() {
+  state.dragDepth = 0;
+  document.body.classList.remove("drag-file-active");
+  if (dragOverlay) dragOverlay.classList.add("hidden");
+}
+window.addEventListener("dragenter", (e) => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+  e.preventDefault();
+  state.dragDepth++;
+  document.body.classList.add("drag-file-active");
+  if (dragOverlay) dragOverlay.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => {
+  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }
+});
+window.addEventListener("dragleave", (e) => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+  state.dragDepth = Math.max(0, state.dragDepth - 1);
+  if (state.dragDepth === 0) clearFileDrag();
+});
+window.addEventListener("drop", (e) => {
+  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  const path = file.path || "";
+  clearFileDrag();
+  if (!path) {
+    appAlert("无法读取拖入文件的本地路径，请用「选择文件」添加。", "添加文件");
+    return;
+  }
+  const ext = path.split(".").pop().toLowerCase();
+  const media = /^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext);
+  if (media) {
+    openPanel(true);
+    $("#mediaPath").value = path;
+    setSeg("segVad", (state.config && state.config.vadMode) || "auto");
+  } else {
+    appAlert("这个界面只接受音频或视频文件。", "添加文件");
+  }
+});
+window.addEventListener("blur", clearFileDrag);
 
 $("#btnStart").addEventListener("click", async () => {
   const path = $("#mediaPath").value.trim();
@@ -777,6 +828,7 @@ $("#btnStart").addEventListener("click", async () => {
         language: $("#selLang").value,
         maxLen: Number($("#inpMaxLen").value) || 0,
         prompt: $("#inpPrompt").value,
+        vadMode: getSeg("segVad"),
       }),
     });
     openPanel(false);
@@ -2416,6 +2468,7 @@ $("#btnCloseTr").addEventListener("click", () => {
 async function loadConfig() {
   const data = await api("/api/config");
   state.config = data.config;
+  setSeg("segVad", data.config.vadMode || "auto");
   state.models = data.models || [];
   state.modelScan = data.modelScan || [];
   state.ffmpegOk = !!data.ffmpegOk;
@@ -2515,7 +2568,6 @@ $("#btnSettings").addEventListener("click", () => {
   $("#inpFfmpeg").value = c.ffmpeg || "";
   setSeg("segDevice", c.device || "auto");
   setSeg("segCompute", c.computeType || "auto");
-  setSeg("segVad", c.vadMode || "auto");
   $("#chkNotify").checked = c.notify !== false;
   setSeg("segDark", c.darkMode ? "on" : "off");
   applyDarkMode(!!c.darkMode);
@@ -2696,7 +2748,6 @@ $("#btnSaveSettings").addEventListener("click", async () => {
         ffmpeg: $("#inpFfmpeg").value.trim(),
         device: getSeg("segDevice"),
         computeType: getSeg("segCompute"),
-        vadMode: getSeg("segVad"),
         notify: $("#chkNotify").checked,
         darkMode: getSeg("segDark") === "on",
         ollamaBase: $("#inpOllama").value.trim() || "http://127.0.0.1:11434",

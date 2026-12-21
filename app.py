@@ -358,6 +358,7 @@ class Task:
         self.language = language
         self.max_len = max_len
         self.prompt = prompt
+        self.vad_mode = ""
         self.kind = "asr"
         self.status = "waiting"
         self.progress = 0.0
@@ -384,6 +385,7 @@ class Task:
             "language": self.language, "createTime": self.create_time,
             "count": len(self.subs),
             "maxLen": self.max_len,
+            "vadMode": self.vad_mode,
             "trStatus": self.tr_status,
             "trProgress": round(self.tr_progress, 1),
             "trMessage": self.tr_message,
@@ -432,6 +434,7 @@ def load_task(tid):
         t.progress = meta.get("progress", 100)
         t.duration = meta.get("duration", 0)
         t.create_time = meta.get("createTime", t.create_time)
+        t.vad_mode = meta.get("vadMode", "")
         t.tr_status = meta.get("trStatus", "idle")
         if t.tr_status == "running":
             t.tr_status = "fail"
@@ -1761,7 +1764,7 @@ def run_task(task):
         return
 
     lang = None if str(task.language).lower() in ("", "auto", "none") else task.language
-    vad_mode = (CFG.get("vadMode") or "auto").lower()
+    vad_mode = (getattr(task, "vad_mode", "") or CFG.get("vadMode") or "auto").lower()
     chunk_sec = float(CFG.get("chunkSec") or 600)
     chunk_sec = max(30.0, min(chunk_sec, 1800.0))
 
@@ -2909,7 +2912,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/config":
             body = self._json_body()
             for k in ("modelDirs", "ffmpeg", "device", "computeType", "dllDirs",
-                      "vadMode", "chunkSec", "notify", "darkMode", "viewLang",
+                      "chunkSec", "notify", "darkMode", "viewLang",
                       "subScale", "exportFmt",
                       "ollamaBase", "translateModel", "translateBatch", "volume"):
                 if k in body:
@@ -3116,6 +3119,9 @@ class Handler(BaseHTTPRequestHandler):
             tid = uuid.uuid4().hex[:12]
             t = Task(tid, path, model, body.get("language") or "auto", max_len,
                      body.get("prompt") or "")
+            t.vad_mode = (body.get("vadMode") or "auto").strip().lower()
+            if t.vad_mode not in ("auto", "on", "off"):
+                t.vad_mode = "auto"
             TASKS[tid] = t
             t.save()
             WORK_QUEUE.put(tid)

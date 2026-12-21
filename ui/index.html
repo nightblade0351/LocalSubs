@@ -109,6 +109,15 @@
           </label>
         </div>
 
+        <div class="field vad-inline-field">
+          <span>排除歌词检测（含人声音乐素材可开启减少音乐干扰）</span>
+          <div class="seg" id="segVad">
+            <button data-v="auto" class="on">自动</button>
+            <button data-v="on">开启</button>
+            <button data-v="off">关闭</button>
+          </div>
+        </div>
+
         <label class="field">
           <span>提示词（可选，用于专有名词纠错）</span>
           <input type="text" id="inpPrompt" placeholder="例如：以下是粤语对话，涉及品牌名 OpenAI、NVIDIA…" />
@@ -290,14 +299,6 @@
         </div>
       </div>
       <div class="field">
-        <span>排除歌词检测（含人声音乐素材可开启减少音乐干扰）</span>
-        <div class="seg" id="segVad">
-          <button data-v="auto" class="on">自动</button>
-          <button data-v="on">开启</button>
-          <button data-v="off">关闭</button>
-        </div>
-      </div>
-      <div class="field">
         <span>本地大模型服务地址（Ollama）</span>
         <input type="text" id="inpOllama" placeholder="http://127.0.0.1:11434" />
       </div>
@@ -453,6 +454,10 @@
       <button class="btn danger" id="cfOk">确定</button>
     </div>
   </div>
+</div>
+
+<div class="drag-file-overlay hidden" id="dragFileOverlay" aria-hidden="true">
+  <div class="drag-file-box">将文件拖至此处可选择对应文件</div>
 </div>
 
 <script src="/ui/app.js"></script>
