@@ -711,6 +711,11 @@ $$(".nav-item").forEach((a) => {
 
 function openPanel(show) {
   $("#panelMedia").classList.toggle("hidden", !show);
+  if (show && (location.hash || "#/") === "#/") {
+    history.replaceState(null, "", "#/new");
+  } else if (!show && (location.hash || "").startsWith("#/new")) {
+    history.replaceState(null, "", "#/");
+  }
 }
 
 $$(".card").forEach((card) => {
@@ -757,13 +762,15 @@ function clearFileDrag() {
 }
 window.addEventListener("dragenter", (e) => {
   if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+  if (!location.hash.startsWith("#/new")) return;
   e.preventDefault();
   state.dragDepth++;
   document.body.classList.add("drag-file-active");
   if (dragOverlay) dragOverlay.classList.remove("hidden");
 });
 window.addEventListener("dragover", (e) => {
-  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+  if (location.hash.startsWith("#/new") && e.dataTransfer
+      && Array.from(e.dataTransfer.types || []).includes("Files")) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   }
@@ -774,10 +781,13 @@ window.addEventListener("dragleave", (e) => {
   if (state.dragDepth === 0) clearFileDrag();
 });
 window.addEventListener("drop", (e) => {
+  if (!location.hash.startsWith("#/new")) return;
   if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
   e.preventDefault();
   const file = e.dataTransfer.files[0];
-  const path = file.path || "";
+  // WebView2/Avalonia 有时不暴露 File.path，但会把完整路径放在 uri/list 字段里。
+  const rawPath = file.path || file.localPath || file.name || "";
+  const path = String(rawPath).replace(/^file:\/\//i, "").replace(/^\/+/, "").replace(/\//g, "\\");
   clearFileDrag();
   if (!path) {
     appAlert("无法读取拖入文件的本地路径，请用「选择文件」添加。", "添加文件");
@@ -786,14 +796,48 @@ window.addEventListener("drop", (e) => {
   const ext = path.split(".").pop().toLowerCase();
   const media = /^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext);
   if (media) {
-    openPanel(true);
     $("#mediaPath").value = path;
     setSeg("segVad", (state.config && state.config.vadMode) || "auto");
+    // 只有生成字幕卡片对应的面板允许拖放自动填入；非生成页面不处理。
+    if (!$("#panelMedia").classList.contains("hidden")) {
+      openPanel(true);
+    }
   } else {
     appAlert("这个界面只接受音频或视频文件。", "添加文件");
   }
 });
 window.addEventListener("blur", clearFileDrag);
+
+// Windows 外壳拖入 WebView2 时文件路径不一定暴露给浏览器 File 对象，
+// 因此同时读取窗口过程的 WM_DROPFILES 原生路径列表。
+let nativeDropTimer = null;
+async function pollNativeDroppedFiles() {
+  if (!location.hash.startsWith("#/new")) {
+    nativeDropTimer = setTimeout(pollNativeDroppedFiles, 500);
+    return;
+  }
+  try {
+    const r = await api("/api/win", {
+      method: "POST", body: JSON.stringify({ action: "dropped_files" }),
+    });
+    const paths = (r && r.files) || [];
+    if (paths.length) {
+      const path = paths[0];
+      const ext = String(path).split(".").pop().toLowerCase();
+      if (/^(mp3|wav|m4a|aac|flac|ogg|opus|wma|aiff?|mp4|mkv|mov|avi|webm|m4v|wmv|flv|ts|mpeg|mpg)$/.test(ext)) {
+        openPanel(true);
+        $("#mediaPath").value = path;
+        setSeg("segVad", (state.config && state.config.vadMode) || "auto");
+      } else {
+        appAlert("这个界面只接受音频或视频文件。", "添加文件");
+      }
+    }
+  } catch (e) { /* 当前不是桌面窗口时忽略 */ }
+  nativeDropTimer = setTimeout(pollNativeDroppedFiles, 500);
+}
+if (new URLSearchParams(location.search).get("desktop") === "1") {
+  setTimeout(pollNativeDroppedFiles, 700);
+}
 
 $("#btnStart").addEventListener("click", async () => {
   const path = $("#mediaPath").value.trim();

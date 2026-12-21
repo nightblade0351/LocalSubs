@@ -3063,6 +3063,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "count": len(zones),
                                         # 动画过程中窗口正处于"半途"，状态不可信，先不报
                                         "zoomed": None if DESKTOP.get("animating") else zoomed})
+            if action == "dropped_files":
+                files = DESKTOP.get("dropped_files") or []
+                DESKTOP["dropped_files"] = []
+                return self._send(200, {"ok": True, "files": files})
             if action == "hookinfo":
                 hwnd = _find_our_hwnd()
                 zoomed = False
@@ -3702,7 +3706,7 @@ def instance_same_base(port):
         return False
 
 
-DESKTOP = {"window": None, "maxed": False, "animating": False}
+DESKTOP = {"window": None, "maxed": False, "animating": False, "dropped_files": []}
 
 # 窗口允许的最小尺寸（CSS/逻辑像素）。再小内容就会挤成竖排文字：
 # 字幕列表那一行“打开/停止/翻译/导出/删除”加上文件名、状态、时间大约要 900 宽。
@@ -3734,6 +3738,8 @@ def _wndproc_setup(hwnd):
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
+    ctypes.windll.shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+    ctypes.windll.shell32.DragAcceptFiles(hwnd, True)
     GWL_STYLE = -16
     WS_THICKFRAME = 0x00040000
     WS_MAXIMIZEBOX = 0x00010000
@@ -3758,6 +3764,7 @@ def _wndproc_setup(hwnd):
     WM_ENTERSIZEMOVE = 0x0231
     WM_EXITSIZEMOVE = 0x0232
     WM_NCLBUTTONDOWN = 0x00A1
+    WM_DROPFILES = 0x0233
     WM_APP_DRAG = 0x8000 + 21          # 自定义消息：在 UI 线程里发起拖动
     WM_APP_RESIZE = 0x8000 + 22        # 同上，wParam 是要缩放的方向
     HTCAPTION = 2
@@ -3793,6 +3800,17 @@ def _wndproc_setup(hwnd):
 
     def proc(h, msg, wp, lp):
         try:
+            if msg == WM_DROPFILES:
+                count = ctypes.windll.shell32.DragQueryFileW(wp, 0xFFFFFFFF, None, 0)
+                files = []
+                for i in range(count):
+                    n = ctypes.windll.shell32.DragQueryFileW(wp, i, None, 0) + 1
+                    buf = ctypes.create_unicode_buffer(n)
+                    ctypes.windll.shell32.DragQueryFileW(wp, i, buf, n)
+                    files.append(buf.value)
+                ctypes.windll.shell32.DragFinish(wp)
+                DESKTOP["dropped_files"] = files
+                return 0
             if msg in (0x0010, WM_EXITSIZEMOVE) or (msg == 0x0112 and (wp & 0xfff0) in (0xf020, 0xf030)):
                 # WM_CLOSE 包括 Alt+F4 和任务栏关闭；系统缩放前也记住普通尺寸。
                 _remember_window(h)
